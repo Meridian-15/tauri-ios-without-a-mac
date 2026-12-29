@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>Tauri iOS</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="screen">
+      <p class="eyebrow">Tauri 2 on iOS</p>
+      <h1>Built without a Mac</h1>
+      <p class="lead">
+        Compiled on a GitHub Actions Mac with Xcode 27, launched in an iPhone
+        simulator, and captured as an artifact.
+      </p>
+
+      <section class="card" aria-label="Runtime details">
+        <div class="row">
+          <span class="label">Rust bridge</span>
+          <span class="value" id="bridge">checking</span>
+        </div>
+        <div class="row">
+          <span class="label">Target OS</span>
+          <span class="value" id="os">checking</span>
+        </div>
+        <div class="row">
+          <span class="label">Architecture</span>
+          <span class="value" id="arch">checking</span>
+        </div>
+        <div class="row">
+          <span class="label">Viewport</span>
+          <span class="value" id="viewport">checking</span>
+        </div>
+      </section>
+
+      <button class="action" id="counter-btn" type="button">
+        Tap count: <span id="count">0</span>
+      </button>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

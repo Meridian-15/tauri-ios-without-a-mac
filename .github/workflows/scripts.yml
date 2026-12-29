@@ -1,0 +1,19 @@
+# Runs the offline self-test for the shell scripts in ci/.
+name: Scripts
+
+on:
+  push:
+    paths: ['ci/**', '.github/workflows/scripts.yml', 'src-tauri/Info.ios.plist', 'src-tauri/tauri.conf.json']
+  pull_request:
+    paths: ['ci/**', '.github/workflows/scripts.yml', 'src-tauri/Info.ios.plist', 'src-tauri/tauri.conf.json']
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: macos-26-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: ci/selftest.sh

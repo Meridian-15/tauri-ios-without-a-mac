@@ -1,0 +1,12 @@
+{
+  "name": "tauri-ios-without-a-mac",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tauri 2 iOS starter template that builds on GitHub Actions without a Mac",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

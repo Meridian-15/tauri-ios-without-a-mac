@@ -1,0 +1,119 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*'] # a version tag signs the app and uploads it to TestFlight
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign the .ipa (needs Apple secrets)
+        type: boolean
+        default: true
+      upload:
+        description: Upload the signed .ipa to TestFlight
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Runs on every push and pull request. Needs no Apple account and no secrets.
+  # Generates the Xcode project with tauri ios init, builds for aarch64-apple-ios-sim,
+  # boots an iPhone simulator for a screenshot, and builds an unsigned device .ipa.
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          shared-key: tauri-ios
+      - run: ci/clean.sh before
+      - run: ci/xcode.sh 27
+      - run: ci/prepare.sh
+      - name: Build for iPhone simulator and save screenshot
+        run: ci/simulator.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simulator-screenshot
+          path: build/simulator.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build unsigned iPhone .ipa
+        run: ci/unsigned.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-ipa
+          path: build/App-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+      - if: ${{ always() }}
+        run: ci/clean.sh after
+
+  # Checks secrets on Linux in a few seconds so you see what is missing before waiting for a Mac.
+  secrets:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.sign || inputs.upload)) }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7
+      - run: ci/secrets.sh ${{ (inputs.upload || github.ref_type == 'tag') && 'upload' || '' }}
+        env:
+          CERTIFICATE_P12: ${{ secrets.CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          PROVISIONING_PROFILE: ${{ secrets.PROVISIONING_PROFILE }}
+          APP_STORE_KEY: ${{ secrets.APP_STORE_KEY }}
+          APP_STORE_KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+          APP_STORE_ISSUER_ID: ${{ secrets.APP_STORE_ISSUER_ID }}
+
+  # Runs when you push a v* tag or trigger "Run workflow" with signing enabled and secrets set.
+  sign:
+    needs: [build, secrets]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.secrets.result == 'success' }}
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          shared-key: tauri-ios
+      - run: ci/clean.sh before
+      - run: ci/xcode.sh 27 # App Store Connect requires Xcode 27 from April 2027
+      - run: ci/prepare.sh
+      - run: ci/sign-in.sh
+        env:
+          CERTIFICATE_P12: ${{ secrets.CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          PROVISIONING_PROFILE: ${{ secrets.PROVISIONING_PROFILE }}
+      - run: ci/archive.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-ipa
+          path: |
+            build/App.ipa
+            build/dSYMs.zip
+          if-no-files-found: error
+          retention-days: 14
+      - if: ${{ inputs.upload || github.ref_type == 'tag' }}
+        run: ci/upload.sh
+        env:
+          APP_STORE_KEY: ${{ secrets.APP_STORE_KEY }}
+          APP_STORE_KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+          APP_STORE_ISSUER_ID: ${{ secrets.APP_STORE_ISSUER_ID }}
+      - if: ${{ always() }}
+        run: ci/clean.sh after
