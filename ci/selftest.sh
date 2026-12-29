@@ -48,7 +48,7 @@ profile stranger 55555555-5555-5555-5555-555555555555 2099-01-01T00:00:00Z com.e
 run() {
   local name="$1"; shift
   mkdir -p "$box/$name/profiles" "$box/$name/temp" "$box/$name/keep"
-  GITHUB_RUN_ID="test-$name" GITHUB_RUN_ATTEMPT=1 GITHUB_ENV="$box/$name/env" GITHUB_STEP_SUMMARY="$box/$name/summary" \
+  GITHUB_RUN_ID="test-$name" GITHUB_RUN_ATTEMPT=1 GITHUB_JOB="signjob" GITHUB_ENV="$box/$name/env" GITHUB_STEP_SUMMARY="$box/$name/summary" \
     RUNNER_TEMP="$box/$name/temp" CI_PROFILES="$box/$name/profiles" CI_KEEP="$box/$name/keep" \
     "$@" >"$box/$name/log" 2>&1
 }
@@ -64,24 +64,32 @@ refuses() {
 }
 
 works() {
-  local at="$box/works" said
+  local at="$box/works" said wrapped_p12 wrapped_prof
   mkdir -p "$at/profiles" "$at/temp" "$at/keep"
   printf 'keep me\n' > "$at/profiles/existing.mobileprovision"
-  if ! CERTIFICATE_P12="$(base64 < "$box/ours.p12")" CERTIFICATE_PASSWORD=right \
-    PROVISIONING_PROFILE="$(base64 < "$box/good.mobileprovision")" run works ci/sign-in.sh; then
+  # Wrap base64 at 64 chars (like GNU base64 on Windows Git Bash / Linux) to test whitespace stripping.
+  wrapped_p12="$(base64 < "$box/ours.p12" | fold -w 64)"
+  wrapped_prof="$(base64 < "$box/good.mobileprovision" | fold -w 64)"
+  if ! CERTIFICATE_P12="$wrapped_p12" CERTIFICATE_PASSWORD=right \
+    PROVISIONING_PROFILE="$wrapped_prof" run works ci/sign-in.sh; then
     no "a good certificate and profile: sign-in failed" "$at/log"
     run works ci/clean.sh after >/dev/null 2>&1 || true
     return
   fi
-  local id keychain="$at/temp/ios-build-test-works-1.keychain-db"
+  local id keychain="$at/temp/ios-build-test-works-1-signjob.keychain-db"
   id="$(sed -n 's/^SIGN_IDENTITY=//p' "$at/env")"
+  if [ -z "$(find "$at/temp" \( -name '*.p12' -o -name '*.mobileprovision' -o -name '*.plist' \))" ]; then
+    ok "sign-in.sh deletes decoded secret files immediately on exit"
+  else
+    no "sign-in.sh left decoded temp files behind"
+  fi
   cp /bin/echo "$at/bin"
   if [ -e "$at/profiles/11111111-1111-1111-1111-111111111111.mobileprovision" ] \
     && codesign --force --sign "$id" --keychain "$keychain" "$at/bin" 2>>"$at/log" \
     && codesign --verify "$at/bin" 2>>"$at/log"; then
-    ok "a good certificate and profile sign a binary"
+    ok "wrapped base64 certificate and profile sign a binary with GITHUB_JOB in keychain name"
   else
-    no "a good certificate and profile sign a binary" "$at/log"
+    no "wrapped base64 certificate and profile sign a binary" "$at/log"
   fi
   said="$(security show-keychain-info "$keychain" 2>&1)"
   if [[ "$said" == *timeout=21600s* ]]; then
@@ -115,6 +123,36 @@ upload() {
   if CERTIFICATE_P12=a CERTIFICATE_PASSWORD=b PROVISIONING_PROFILE=c run upload ci/secrets.sh upload; then no 'nothing for TestFlight: it names all three' "$box/upload/log"
   elif grep -q 'missing: APP_STORE_KEY, APP_STORE_KEY_ID, APP_STORE_ISSUER_ID$' "$box/upload/log" && run upload env CERTIFICATE_P12=a CERTIFICATE_PASSWORD=b PROVISIONING_PROFILE=c ci/secrets.sh; then ok 'nothing for TestFlight: it names all three'
   else no 'nothing for TestFlight: it names all three' "$box/upload/log"; fi
+
+  local at="$box/upload_check"
+  mkdir -p "$at/work/build" "$at/bin"
+  printf 'fake ipa\n' > "$at/work/build/App.ipa"
+  local repo_ci="$PWD/ci"
+  # 1. Refuse base64-encoded .p8 key in plain words.
+  if (cd "$at/work" && APP_STORE_KEY="$(printf 'not-pem' | base64)" APP_STORE_KEY_ID="ABC1234567" APP_STORE_ISSUER_ID="00000000-0000-0000-0000-000000000000" run upload_b64 "$repo_ci/upload.sh"); then
+    no "upload.sh refuses base64 .p8 key (it didn't stop)" "$box/upload_b64/log"
+  elif grep -q "isn't a raw .p8 private key" "$box/upload_b64/log"; then
+    ok "upload.sh refuses a base64 .p8 key in plain words"
+  else
+    no "upload.sh base64 refusal message unexpected" "$box/upload_b64/log"
+  fi
+  # 2. Strip CRLF from .p8 and trim whitespace from key/issuer IDs before calling xcrun.
+  cat > "$at/bin/xcrun" <<'MOCK'
+#!/bin/bash
+printf 'ARGS=%s\n' "$*" > "$MOCK_OUT"
+keyfile="$API_PRIVATE_KEYS_DIR/AuthKey_ABC1234567.p8"
+if [ ! -f "$keyfile" ]; then exit 2; fi
+if LC_ALL=C grep -q $'\r' "$keyfile"; then exit 3; fi
+MOCK
+  chmod +x "$at/bin/xcrun"
+  local crlf_key
+  crlf_key="$(printf -- '-----BEGIN PRIVATE KEY-----\r\nTESTDATA\r\n-----END PRIVATE KEY-----\r\n')"
+  if (cd "$at/work" && PATH="$at/bin:$PATH" MOCK_OUT="$at/xcrun.out" APP_STORE_KEY="$crlf_key" APP_STORE_KEY_ID="  ABC1234567  " APP_STORE_ISSUER_ID="  11111111-2222-3333-4444-555555555555  " run upload_crlf "$repo_ci/upload.sh") \
+    && grep -q -- '--api-key ABC1234567 --api-issuer 11111111-2222-3333-4444-555555555555' "$at/xcrun.out"; then
+    ok "upload.sh strips CRLF from .p8 and trims key and issuer IDs"
+  else
+    no "upload.sh CRLF/trim handling failed" "$box/upload_crlf/log"
+  fi
 }
 
 pbxpatch() {
@@ -164,14 +202,14 @@ pbxpatch() {
 	rootObject = 504EC2FC1FED79650016851F /* Project object */;
 }
 PBX
-  if CI_TAURI_IOS_DIR="$at/src-tauri/gen/apple" CI_PATCH_ONLY=1 SIGN_IDENTITY=AABBCCDD SIGN_TEAM=TEAM123456 SIGN_PROFILE=UUID-1234 SIGN_BUNDLE_ID=com.example.tauriios SIGN_METHOD=app-store-connect GITHUB_RUN_NUMBER=42 run pbxpatch ci/archive.sh; then
+  if CI_TAURI_IOS_DIR="$at/src-tauri/gen/apple" CI_PATCH_ONLY=1 CI_BUILD_NUMBER=99 SIGN_IDENTITY=AABBCCDD SIGN_TEAM=TEAM123456 SIGN_PROFILE=UUID-1234 SIGN_BUNDLE_ID=com.example.tauriios SIGN_METHOD=app-store-connect GITHUB_RUN_NUMBER=42 run pbxpatch ci/archive.sh; then
     local pbx="$at/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj"
     if plutil -lint "$pbx" >/dev/null \
       && grep -q 'PROVISIONING_PROFILE_SPECIFIER = "UUID-1234";' "$pbx" \
       && grep -q 'CODE_SIGN_STYLE = Manual;' "$pbx" \
-      && grep -q 'CURRENT_PROJECT_VERSION = 42;' "$pbx" \
+      && grep -q 'CURRENT_PROJECT_VERSION = 99;' "$pbx" \
       && grep -q 'CODE_SIGN_IDENTITY = "iPhone Developer";' "$pbx"; then
-      ok "archive.sh patches only the _iOS target in project.pbxproj"
+      ok "archive.sh patches only the _iOS target and honors CI_BUILD_NUMBER"
     else
       no "archive.sh pbxproj output unexpected" "$pbx"
     fi

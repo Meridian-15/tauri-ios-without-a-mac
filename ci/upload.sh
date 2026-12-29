@@ -13,9 +13,18 @@ if [ ! -f build/App.ipa ]; then
   stop "build/App.ipa not found" "Run ci/archive.sh before ci/upload.sh."
 fi
 
+key_id="$(printf '%s' "$APP_STORE_KEY_ID" | tr -d '[:space:]')"
+issuer_id="$(printf '%s' "$APP_STORE_ISSUER_ID" | tr -d '[:space:]')"
+key_pem="$(printf '%s' "$APP_STORE_KEY" | tr -d '\r')"
+
+case "$key_pem" in
+  *"BEGIN PRIVATE KEY"*) ;;
+  *) stop "APP_STORE_KEY isn't a raw .p8 private key" "Paste or pipe the raw AuthKey_XXXXXXXXXX.p8 file contents (starting with -----BEGIN PRIVATE KEY-----), not base64." ;;
+esac
+
 folder="$(mktemp -d "$TEMP/key.XXXXXX")"
 trap 'rm -rf "${folder:?}"' EXIT
-printf '%s\n' "$APP_STORE_KEY" > "$folder/AuthKey_$APP_STORE_KEY_ID.p8"
+printf '%s\n' "$key_pem" > "$folder/AuthKey_$key_id.p8"
 API_PRIVATE_KEYS_DIR="$folder" xcrun altool --upload-package build/App.ipa \
-  --api-key "$APP_STORE_KEY_ID" \
-  --api-issuer "$APP_STORE_ISSUER_ID"
+  --api-key "$key_id" \
+  --api-issuer "$issuer_id"

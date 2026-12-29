@@ -5,6 +5,7 @@
 set -euo pipefail
 # shellcheck source=ci/common.sh
 . "$(dirname "$0")/common.sh"
+trap unlock_list EXIT
 when="${1:-after}" days="${CI_KEEP_DAYS:-7}"
 
 take_profile() {
@@ -20,7 +21,11 @@ take_profile() {
 if [ "$when" = after ]; then
   if [ -e "$KEYCHAIN" ]; then
     lock_list
-    security delete-keychain "$KEYCHAIN" && echo "Removed the keychain of this run"
+    if security delete-keychain "$KEYCHAIN" 2>/dev/null; then
+      echo "Removed the keychain of this run"
+    else
+      rm -f "${KEYCHAIN:?}"
+    fi
     unlock_list
   fi
   if [ -e "$KEEP/profile-$RUN" ]; then take_profile "$KEEP/profile-$RUN"; fi

@@ -21,7 +21,7 @@ restore() {
 trap restore EXIT
 
 # Tauri's --build-number flag takes a u32 integer and appends it to bundle_version.
-build_number="${GITHUB_RUN_NUMBER:-1}"
+build_number="${CI_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}}"
 
 # Patch manual signing settings strictly onto the iOS application target's build configurations.
 python3 - "$pbxproj" "$SIGN_IDENTITY" "$SIGN_TEAM" "$SIGN_PROFILE" "$SIGN_BUNDLE_ID" "$build_number" <<'PY'
