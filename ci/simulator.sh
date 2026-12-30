@@ -5,31 +5,21 @@ set -euo pipefail
 # shellcheck source=ci/common.sh
 . "$(dirname "$0")/common.sh"
 
+# The newest iOS with a numbered iPhone. GitHub lists some runtimes twice, and the last one can hold only an iPhone Duo,
+# whose two screens stop `simctl io screenshot` until one is named.
 pick_simulator() {
   awk '
-    function flush_section() {
-      if (ios && got_any != "" && !got_numbered) print got_any
-    }
     /^-- / {
-      flush_section()
       runtime = $0
       sub(/^-- /, "", runtime)
       sub(/ --$/, "", runtime)
       ios = (runtime ~ /^iOS /)
-      got_numbered = 0
-      got_any = ""
+      seen = 0
     }
-    ios && /^ +iPhone [0-9]/ && !got_numbered {
-      print runtime "|" $0
-      got_numbered = 1
-    }
-    ios && /^ +iPhone/ && got_any == "" {
-      got_any = runtime "|" $0
-    }
-    END {
-      flush_section()
-    }
-  ' | tail -1
+    ios && /^ +iPhone [0-9]/ && !seen { numbered = runtime "|" $0; seen = 1 }
+    ios && /^ +iPhone/ { other = runtime "|" $0 }
+    END { if (numbered != "") print numbered; else if (other != "") print other }
+  '
 }
 
 check_rendered_png() {
