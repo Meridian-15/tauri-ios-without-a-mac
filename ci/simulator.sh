@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Tauri app for the iPhone simulator, boots it, launches it, and saves build/simulator.png.
+# Builds the Tauri app for the iPhone simulator, boots it, launches it, and saves ios-build/simulator.png.
 # Needs no Apple account and no secrets.
 set -euo pipefail
 # shellcheck source=ci/common.sh
@@ -7,7 +7,11 @@ set -euo pipefail
 
 pick_simulator() {
   awk '
+    function flush_section() {
+      if (ios && got_any != "" && !got_numbered) print got_any
+    }
     /^-- / {
+      flush_section()
       runtime = $0
       sub(/^-- /, "", runtime)
       sub(/ --$/, "", runtime)
@@ -23,7 +27,7 @@ pick_simulator() {
       got_any = runtime "|" $0
     }
     END {
-      if (got_any != "" && !got_numbered) print got_any
+      flush_section()
     }
   ' | tail -1
 }
@@ -127,7 +131,7 @@ else
 fi
 
 echo "Building Tauri iOS app for simulator target $sim_target"
-npm run tauri -- ios build --ci --debug --target "$sim_target" --no-sign
+run_tauri ios build --ci --debug --target "$sim_target" --no-sign
 
 app_path="$(find "$sim_out_dir" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -1)"
 if [ -z "$app_path" ]; then
@@ -175,7 +179,7 @@ echo "Installing $app_path and launching $app_id"
 xcrun simctl install "$phone" "$app_path"
 xcrun simctl launch "$phone" "$app_id"
 
-mkdir -p build
+mkdir -p "$OUT_DIR"
 rendered=0
 sleep 4
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -195,16 +199,16 @@ else
   echo "Warning: screenshot still looked uniform after waiting."
 fi
 
-xcrun simctl io "$phone" screenshot --type=png build/simulator.png
+xcrun simctl io "$phone" screenshot --type=png "$OUT_DIR/simulator.png"
 
-if [ ! -s build/simulator.png ]; then
-  stop "Simulator screenshot is empty" "xcrun simctl io screenshot did not write build/simulator.png."
+if [ ! -s "$OUT_DIR/simulator.png" ]; then
+  stop "Simulator screenshot is empty" "xcrun simctl io screenshot did not write $OUT_DIR/simulator.png."
 fi
 
-ls -lh build/simulator.png
-sips -g pixelWidth -g pixelHeight build/simulator.png 2>/dev/null || true
+ls -lh "$OUT_DIR/simulator.png"
+sips -g pixelWidth -g pixelHeight "$OUT_DIR/simulator.png" 2>/dev/null || true
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  printf '### Simulator screenshot\n\n- Device: %s (%s)\n- Bundle ID: `%s`\n- Artifact: `simulator-screenshot` (`build/simulator.png`)\n' \
-    "$device_name" "$runtime" "$app_id" >> "$GITHUB_STEP_SUMMARY"
+  printf '### Simulator screenshot\n\n- Device: %s (%s)\n- Bundle ID: `%s`\n- Artifact: `simulator-screenshot` (`%s/simulator.png`)\n' \
+    "$device_name" "$runtime" "$app_id" "$OUT_DIR" >> "$GITHUB_STEP_SUMMARY"
 fi

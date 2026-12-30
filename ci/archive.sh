@@ -1,5 +1,5 @@
 #!/bin/bash
-# Archives, signs, and exports build/App.ipa and build/dSYMs.zip. Run ci/sign-in.sh first.
+# Archives, signs, and exports ios-build/App.ipa and ios-build/dSYMs.zip. Run ci/sign-in.sh first.
 # Applies manual signing strictly to the *_iOS application target in project.pbxproj so any
 # Swift Package or CocoaPods targets are untouched.
 set -euo pipefail
@@ -10,6 +10,12 @@ set -euo pipefail
 detect_tauri_xcode
 pbxproj="$TAURI_PBXPROJ"
 
+# Apple requires CFBundleVersion to be 1 to 3 dot-separated non-negative integers (never 4 parts like 0.1.0.42).
+build_number="${CI_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}}"
+if [[ ! "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+  stop "Invalid build number: $build_number" "CI_BUILD_NUMBER must be 1 to 3 dot-separated non-negative integers (for example 42 or 1.0.42)."
+fi
+
 work="$(mktemp -d "$TEMP/tauri-archive-$RUN.XXXXXX")"
 cp "$pbxproj" "$work/project.pbxproj.bak"
 restore() {
@@ -19,9 +25,6 @@ restore() {
   rm -rf "${work:?}"
 }
 trap restore EXIT
-
-# Tauri's --build-number flag takes a u32 integer and appends it to bundle_version.
-build_number="${CI_BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}}"
 
 # Patch manual signing settings strictly onto the iOS application target's build configurations.
 python3 - "$pbxproj" "$SIGN_IDENTITY" "$SIGN_TEAM" "$SIGN_PROFILE" "$SIGN_BUNDLE_ID" "$build_number" <<'PY'
@@ -53,13 +56,13 @@ settings = {
     '"DEVELOPMENT_TEAM[sdk=iphoneos*]"': f'"{team}"',
     "PROVISIONING_PROFILE_SPECIFIER": f'"{profile}"',
     '"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]"': f'"{profile}"',
-    "PRODUCT_BUNDLE_IDENTIFIER": bundle_id,
+    "PRODUCT_BUNDLE_IDENTIFIER": f'"{bundle_id}"',
     "CURRENT_PROJECT_VERSION": build_num,
 }
 
 text = open(pbx_path, "r", encoding="utf-8").read()
 for cid in cfg_ids:
-    pat = re.compile(rf'({re.escape(cid)}\s*/\*[^*]*\*/\s*=\s*\{{.*?buildSettings\s*=\s*\{{)(.*?)(\n\s*\}};)', re.S)
+    pat = re.compile(rf'({re.escape(cid)}(?:\s*/\*[^*]*\*/)?\s*=\s*\{{.*?buildSettings\s*=\s*\{{)(.*?)(\n\s*\}};)', re.S)
     m = pat.search(text)
     if not m:
         sys.exit(f"Could not locate buildSettings block for configuration {cid}")
@@ -67,7 +70,7 @@ for cid in cfg_ids:
     for k, v in settings.items():
         line_pat = re.compile(rf'(^[ \t]*){re.escape(k)}\s*=\s*[^;]*;', re.M)
         if line_pat.search(body):
-            body = line_pat.sub(rf'\g<1>{k} = {v};', body, count=1)
+            body = line_pat.sub(lambda match, key=k, val=v: f"{match.group(1)}{key} = {val};", body, count=1)
         else:
             body += f"\n\t\t\t\t{k} = {v};"
     text = text[:m.start(2)] + body + text[m.end(2):]
@@ -81,13 +84,19 @@ if [ "${CI_PATCH_ONLY:-}" = 1 ]; then
   exit 0
 fi
 
-mkdir -p build
+mkdir -p "$OUT_DIR"
 
-echo "Archiving signed Release Tauri iOS app (build number $build_number)"
+# Pass bundle.iOS.bundleVersion via --config instead of --build-number: Tauri's --build-number
+# appends ".N" to version ("0.1.0" -> "0.1.0.N"), which App Store Connect rejects (ITMS-90060).
+echo "Archiving signed Release Tauri iOS app (CFBundleVersion $build_number)"
 APPLE_DEVELOPMENT_TEAM="$SIGN_TEAM" \
-  npm run tauri -- ios build --ci --target aarch64 --archive-only --build-number "$build_number"
+  run_tauri ios build --ci --target aarch64 --archive-only \
+    --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$build_number\"}}}"
 
-archive_path="$(find "$TAURI_IOS_DIR/build" -maxdepth 2 -name '*.xcarchive' -type d 2>/dev/null | head -1)"
+archive_path="$(find "$TAURI_IOS_DIR/build" -maxdepth 2 -name '*_iOS.xcarchive' -type d 2>/dev/null | head -1)"
+if [ -z "$archive_path" ]; then
+  archive_path="$(find "$TAURI_IOS_DIR/build" -maxdepth 2 -name '*.xcarchive' -type d 2>/dev/null | head -1)"
+fi
 if [ -z "$archive_path" ]; then
   stop "Archive step produced no .xcarchive" "Expected an .xcarchive under $TAURI_IOS_DIR/build."
 fi
@@ -111,10 +120,10 @@ if [ -z "$ipa" ] || [ ! -s "$ipa" ]; then
   stop "Export produced no .ipa" "xcodebuild -exportArchive succeeded but wrote no .ipa to $work/out."
 fi
 
-mv -f "$ipa" build/App.ipa
+mv -f "$ipa" "$OUT_DIR/App.ipa"
 if [ -d "$archive_path/dSYMs" ]; then
-  ditto -c -k --keepParent "$archive_path/dSYMs" build/dSYMs.zip
+  ditto -c -k --keepParent "$archive_path/dSYMs" "$OUT_DIR/dSYMs.zip"
 fi
 
-ls -lh build/App.ipa
-if [ -f build/dSYMs.zip ]; then ls -lh build/dSYMs.zip; fi
+ls -lh "$OUT_DIR/App.ipa"
+if [ -f "$OUT_DIR/dSYMs.zip" ]; then ls -lh "$OUT_DIR/dSYMs.zip"; fi

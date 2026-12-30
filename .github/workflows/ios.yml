@@ -47,7 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: simulator-screenshot
-          path: build/simulator.png
+          path: ios-build/simulator.png
           if-no-files-found: error
           retention-days: 14
       - name: Build unsigned iPhone .ipa
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: unsigned-ipa
-          path: build/App-unsigned.ipa
+          path: ios-build/App-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
       - if: ${{ always() }}
@@ -105,8 +105,8 @@ jobs:
         with:
           name: signed-ipa
           path: |
-            build/App.ipa
-            build/dSYMs.zip
+            ios-build/App.ipa
+            ios-build/dSYMs.zip
           if-no-files-found: error
           retention-days: 14
       - if: ${{ inputs.upload || github.ref_type == 'tag' }}

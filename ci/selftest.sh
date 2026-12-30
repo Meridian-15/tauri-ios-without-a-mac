@@ -125,8 +125,8 @@ upload() {
   else no 'nothing for TestFlight: it names all three' "$box/upload/log"; fi
 
   local at="$box/upload_check"
-  mkdir -p "$at/work/build" "$at/bin"
-  printf 'fake ipa\n' > "$at/work/build/App.ipa"
+  mkdir -p "$at/work/ios-build" "$at/bin"
+  printf 'fake ipa\n' > "$at/work/ios-build/App.ipa"
   local repo_ci="$PWD/ci"
   # 1. Refuse base64-encoded .p8 key in plain words.
   if (cd "$at/work" && APP_STORE_KEY="$(printf 'not-pem' | base64)" APP_STORE_KEY_ID="ABC1234567" APP_STORE_ISSUER_ID="00000000-0000-0000-0000-000000000000" run upload_b64 "$repo_ci/upload.sh"); then
@@ -148,8 +148,8 @@ MOCK
   local crlf_key
   crlf_key="$(printf -- '-----BEGIN PRIVATE KEY-----\r\nTESTDATA\r\n-----END PRIVATE KEY-----\r\n')"
   if (cd "$at/work" && PATH="$at/bin:$PATH" MOCK_OUT="$at/xcrun.out" APP_STORE_KEY="$crlf_key" APP_STORE_KEY_ID="  ABC1234567  " APP_STORE_ISSUER_ID="  11111111-2222-3333-4444-555555555555  " run upload_crlf "$repo_ci/upload.sh") \
-    && grep -q -- '--api-key ABC1234567 --api-issuer 11111111-2222-3333-4444-555555555555' "$at/xcrun.out"; then
-    ok "upload.sh strips CRLF from .p8 and trims key and issuer IDs"
+    && grep -q -- '--upload-package ios-build/App.ipa --api-key ABC1234567 --api-issuer 11111111-2222-3333-4444-555555555555' "$at/xcrun.out"; then
+    ok "upload.sh uploads ios-build/App.ipa, strips CRLF from .p8, and trims IDs"
   else
     no "upload.sh CRLF/trim handling failed" "$box/upload_crlf/log"
   fi
@@ -157,6 +157,7 @@ MOCK
 
 pbxpatch() {
   local at="$box/pbxpatch"
+  local repo_ci="$PWD/ci"
   mkdir -p "$at/src-tauri/gen/apple/tauri-ios.xcodeproj"
   cat > "$at/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj" <<'PBX'
 // !$*UTF8*$!
@@ -181,7 +182,7 @@ pbxpatch() {
 			};
 			name = release;
 		};
-		504EC3171FED79650016851F /* release */ = {
+		504EC3171FED79650016851F = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
@@ -202,19 +203,73 @@ pbxpatch() {
 	rootObject = 504EC2FC1FED79650016851F /* Project object */;
 }
 PBX
-  if CI_TAURI_IOS_DIR="$at/src-tauri/gen/apple" CI_PATCH_ONLY=1 CI_BUILD_NUMBER=99 SIGN_IDENTITY=AABBCCDD SIGN_TEAM=TEAM123456 SIGN_PROFILE=UUID-1234 SIGN_BUNDLE_ID=com.example.tauriios SIGN_METHOD=app-store-connect GITHUB_RUN_NUMBER=42 run pbxpatch ci/archive.sh; then
+  # 1. Reject 4-part CFBundleVersion (App Store Connect ITMS-90060).
+  if CI_TAURI_IOS_DIR="$at/src-tauri/gen/apple" CI_PATCH_ONLY=1 CI_BUILD_NUMBER=0.1.0.42 SIGN_IDENTITY=AABBCCDD SIGN_TEAM=TEAM123456 SIGN_PROFILE=UUID-1234 SIGN_BUNDLE_ID=com.example.my-app SIGN_METHOD=app-store-connect run pbx_badver "$repo_ci/archive.sh"; then
+    no "archive.sh refuses 4-part build numbers (it didn't stop)" "$box/pbx_badver/log"
+  elif grep -q 'Invalid build number: 0.1.0.42' "$box/pbx_badver/log"; then
+    ok "archive.sh refuses 4-part build numbers rejected by App Store Connect"
+  else
+    no "archive.sh invalid build number message unexpected" "$box/pbx_badver/log"
+  fi
+
+  # 2. Target-only pbxproj patch with hyphenated bundle ID and commentless config block.
+  if CI_TAURI_IOS_DIR="$at/src-tauri/gen/apple" CI_PATCH_ONLY=1 CI_BUILD_NUMBER=99 SIGN_IDENTITY=AABBCCDD SIGN_TEAM=TEAM123456 SIGN_PROFILE=UUID-1234 SIGN_BUNDLE_ID=com.example.my-app SIGN_METHOD=app-store-connect GITHUB_RUN_NUMBER=42 run pbxpatch "$repo_ci/archive.sh"; then
     local pbx="$at/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj"
     if plutil -lint "$pbx" >/dev/null \
       && grep -q 'PROVISIONING_PROFILE_SPECIFIER = "UUID-1234";' "$pbx" \
+      && grep -q 'PRODUCT_BUNDLE_IDENTIFIER = "com.example.my-app";' "$pbx" \
       && grep -q 'CODE_SIGN_STYLE = Manual;' "$pbx" \
       && grep -q 'CURRENT_PROJECT_VERSION = 99;' "$pbx" \
       && grep -q 'CODE_SIGN_IDENTITY = "iPhone Developer";' "$pbx"; then
-      ok "archive.sh patches only the _iOS target and honors CI_BUILD_NUMBER"
+      ok "archive.sh patches only the _iOS target, quotes bundle ID, and honors CI_BUILD_NUMBER"
     else
       no "archive.sh pbxproj output unexpected" "$pbx"
     fi
   else
     no "archive.sh pbxproj patcher failed" "$at/log"
+  fi
+
+  # 3. Full mocked archive + exportArchive: verifies --config bundleVersion (never --build-number),
+  #    spaced .ipa filename, dSYMs.zip, export.plist, and clean project.pbxproj restoration on EXIT.
+  local mock="$box/archive_full"
+  mkdir -p "$mock/work/src-tauri/gen/apple/tauri-ios.xcodeproj" "$mock/bin"
+  cp "$at/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj" "$mock/work/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj"
+  cp "$mock/work/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj" "$mock/orig.pbxproj"
+  printf '{"scripts":{"tauri":"tauri"}}\n' > "$mock/work/package.json"
+  cat > "$mock/bin/npm" <<'MOCK'
+#!/bin/bash
+printf '%s\n' "$*" > "$MOCK_TAURI_ARGS"
+mkdir -p "$MOCK_IOS_DIR/build/tauri-ios_iOS.xcarchive/dSYMs"
+printf 'sym\n' > "$MOCK_IOS_DIR/build/tauri-ios_iOS.xcarchive/dSYMs/App.dSYM"
+MOCK
+  cat > "$mock/bin/xcodebuild" <<'MOCK'
+#!/bin/bash
+export_path=""
+plist_path=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -exportPath) export_path="$2"; shift 2 ;;
+    -exportOptionsPlist) plist_path="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cp "$plist_path" "$MOCK_EXPORT_PLIST"
+mkdir -p "$export_path"
+printf 'signed ipa bytes\n' > "$export_path/My Cool App.ipa"
+MOCK
+  chmod +x "$mock/bin/npm" "$mock/bin/xcodebuild"
+  if (cd "$mock/work" && PATH="$mock/bin:$PATH" MOCK_TAURI_ARGS="$mock/tauri.args" MOCK_IOS_DIR="$mock/work/src-tauri/gen/apple" MOCK_EXPORT_PLIST="$mock/export.plist" \
+    CI_BUILD_NUMBER=77 SIGN_IDENTITY=AABBCCDD SIGN_TEAM=TEAM123456 SIGN_PROFILE=UUID-1234 SIGN_BUNDLE_ID=com.example.my-app SIGN_METHOD=app-store-connect \
+    run archive_full "$repo_ci/archive.sh") \
+    && grep -q -- '--config {"bundle":{"iOS":{"bundleVersion":"77"}}}' "$mock/tauri.args" \
+    && ! grep -q -- '--build-number' "$mock/tauri.args" \
+    && [ "$(plutil -extract 'provisioningProfiles.com\.example\.my-app' raw "$mock/export.plist")" = "UUID-1234" ] \
+    && [ -s "$mock/work/ios-build/App.ipa" ] \
+    && [ -s "$mock/work/ios-build/dSYMs.zip" ] \
+    && cmp -s "$mock/orig.pbxproj" "$mock/work/src-tauri/gen/apple/tauri-ios.xcodeproj/project.pbxproj"; then
+    ok "archive.sh sets bundleVersion via --config, handles spaced .ipa, zips dSYMs, and restores pbxproj"
+  else
+    no "archive.sh full mocked flow failed" "$box/archive_full/log"
   fi
 }
 
@@ -226,13 +281,126 @@ bundleid_check() {
   else
     no "bundle_id expected com.example.tauriios, got '$got'"
   fi
-  mkdir -p "$norm_dir"
+  mkdir -p "$norm_dir/ios_override" "$norm_dir/toml_only" "$norm_dir/pbx_ext/gen/apple/app.xcodeproj"
   printf '{"identifier":"com.example.my_app"}\n' > "$norm_dir/tauri.conf.json"
   got="$(CI_TAURI_DIR="$norm_dir" . ci/common.sh && bundle_id)"
   if [ "$got" = "com.example.my-app" ]; then
     ok "bundle_id normalizes underscores to hyphens like tauri-cli"
   else
     no "bundle_id underscore normalization expected com.example.my-app, got '$got'"
+  fi
+  printf '{"identifier":"com.example.base"}\n' > "$norm_dir/ios_override/tauri.conf.json"
+  printf '{"identifier":"com.example.ios_app"}\n' > "$norm_dir/ios_override/tauri.ios.conf.json"
+  got="$(CI_TAURI_DIR="$norm_dir/ios_override" . ci/common.sh && bundle_id)"
+  if [ "$got" = "com.example.ios-app" ]; then
+    ok "bundle_id prefers tauri.ios.conf.json over tauri.conf.json"
+  else
+    no "bundle_id tauri.ios.conf.json override expected com.example.ios-app, got '$got'"
+  fi
+  printf 'identifier = "com.example.toml_app"\n' > "$norm_dir/toml_only/Tauri.toml"
+  got="$(CI_TAURI_DIR="$norm_dir/toml_only" . ci/common.sh && bundle_id)"
+  if [ "$got" = "com.example.toml-app" ]; then
+    ok "bundle_id reads Tauri.toml when JSON config is absent"
+  else
+    no "bundle_id Tauri.toml expected com.example.toml-app, got '$got'"
+  fi
+  cat > "$norm_dir/pbx_ext/gen/apple/app.xcodeproj/project.pbxproj" <<'PBX'
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 54;
+	objects = {
+		000000000000000000000001 /* WidgetExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000002;
+			name = WidgetExtension;
+			productType = "com.apple.product-type.app-extension";
+		};
+		000000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = ( 000000000000000000000003 );
+		};
+		000000000000000000000003 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.main.widget"; };
+			name = release;
+		};
+		FFFFFFFFFFFFFFFFFFFFFF01 /* app_iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FFFFFFFFFFFFFFFFFFFFFF02;
+			name = "app_iOS";
+			productType = "com.apple.product-type.application";
+		};
+		FFFFFFFFFFFFFFFFFFFFFF02 = {
+			isa = XCConfigurationList;
+			buildConfigurations = ( FFFFFFFFFFFFFFFFFFFFFF03 );
+		};
+		FFFFFFFFFFFFFFFFFFFFFF03 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.example.main"; };
+			name = release;
+		};
+	};
+}
+PBX
+  got="$(CI_TAURI_DIR="$norm_dir/pbx_ext" CI_TAURI_IOS_DIR="$norm_dir/pbx_ext/gen/apple" . ci/common.sh && bundle_id)"
+  if [ "$got" = "com.example.main" ]; then
+    ok "bundle_id pbxproj fallback picks _iOS target over app extensions"
+  else
+    no "bundle_id pbxproj fallback expected com.example.main, got '$got'"
+  fi
+}
+
+pkgmanager_check() {
+  local at="$box/pm" repo_ci="$PWD/ci"
+  mkdir -p "$at/pnpm" "$at/yarn" "$at/bun" "$at/npm" "$at/npm_pm_field" "$at/cargo" "$at/npx_fallback/node_modules/.bin" "$at/bin"
+  touch "$at/pnpm/pnpm-lock.yaml" "$at/yarn/yarn.lock" "$at/bun/bun.lock"
+  printf '{"name":"a"}\n' > "$at/npm/package.json"
+  printf '{"name":"a","packageManager":"pnpm@10.0.0"}\n' > "$at/npm_pm_field/package.json"
+  printf '{"name":"a"}\n' > "$at/npx_fallback/package.json"
+  printf '#!/bin/bash\nexit 0\n' > "$at/npx_fallback/node_modules/.bin/tauri"
+  chmod +x "$at/npx_fallback/node_modules/.bin/tauri"
+
+  local r_pnpm r_yarn r_bun r_npm r_field r_cargo
+  r_pnpm="$(cd "$at/pnpm" && . "$repo_ci/common.sh" && detect_pkg_manager)"
+  r_yarn="$(cd "$at/yarn" && . "$repo_ci/common.sh" && detect_pkg_manager)"
+  r_bun="$(cd "$at/bun" && . "$repo_ci/common.sh" && detect_pkg_manager)"
+  r_npm="$(cd "$at/npm" && . "$repo_ci/common.sh" && detect_pkg_manager)"
+  r_field="$(cd "$at/npm_pm_field" && . "$repo_ci/common.sh" && detect_pkg_manager)"
+  r_cargo="$(cd "$at/cargo" && . "$repo_ci/common.sh" && detect_pkg_manager)"
+  if [ "$r_pnpm" = pnpm ] && [ "$r_yarn" = yarn ] && [ "$r_bun" = bun ] && [ "$r_npm" = npm ] && [ "$r_field" = pnpm ] && [ "$r_cargo" = cargo ]; then
+    ok "detect_pkg_manager recognizes pnpm, yarn, bun, npm, packageManager field, and cargo"
+  else
+    no "detect_pkg_manager got pnpm=$r_pnpm yarn=$r_yarn bun=$r_bun npm=$r_npm field=$r_field cargo=$r_cargo"
+  fi
+
+  cat > "$at/bin/npx" <<'MOCK'
+#!/bin/bash
+printf 'NPX:%s\n' "$*"
+MOCK
+  chmod +x "$at/bin/npx"
+  local npx_out
+  npx_out="$(cd "$at/npx_fallback" && export PATH="$at/bin:$PATH" && . "$repo_ci/common.sh" && run_tauri ios build --ci)"
+  if [ "$npx_out" = "NPX:--no-install tauri ios build --ci" ]; then
+    ok "run_tauri falls back to npx --no-install tauri when package.json omits a tauri script"
+  else
+    no "run_tauri npx fallback unexpected: $npx_out"
+  fi
+
+  # prepare.sh fails fast when src-tauri/Cargo.toml is missing mobile [lib] staticlib.
+  local nolib="$box/nolib"
+  mkdir -p "$nolib/src-tauri" "$nolib/bin"
+  printf '[package]\nname = "desktop-only"\n' > "$nolib/src-tauri/Cargo.toml"
+  for t in rustc cargo rustup; do
+    printf '#!/bin/bash\necho "%s 1.0"\n' "$t" > "$nolib/bin/$t"
+    chmod +x "$nolib/bin/$t"
+  done
+  if (cd "$nolib" && PATH="$nolib/bin:$PATH" run prep_nolib "$repo_ci/prepare.sh"); then
+    no "prepare.sh rejects Cargo.toml without staticlib (it didn't stop)" "$box/prep_nolib/log"
+  elif grep -q 'Missing mobile \[lib\] crate-type' "$box/prep_nolib/log"; then
+    ok "prepare.sh catches desktop-only Cargo.toml missing [lib] staticlib up front"
+  else
+    no "prepare.sh missing staticlib message unexpected" "$box/prep_nolib/log"
   fi
 }
 
@@ -258,6 +426,17 @@ sim_dryrun() {
 -- iOS 27.2 --
     iPhone 18 Pro (22222222-2222-2222-2222-222222222222) (Shutdown)
     iPad Pro 13-inch (M5) (33333333-3333-3333-3333-333333333333) (Shutdown)
+-- watchOS 27.2 --
+    Apple Watch Series 12 (44444444-4444-4444-4444-444444444444) (Shutdown)
+DEV
+  cat > "$at/devices_nonum.txt" <<'DEV'
+== Devices ==
+-- iOS 27.0 --
+    iPhone 17 (11111111-1111-1111-1111-111111111111) (Shutdown)
+-- iOS 27.2 --
+    iPhone Air (55555555-5555-5555-5555-555555555555) (Shutdown)
+-- watchOS 27.2 --
+    Apple Watch Series 12 (44444444-4444-4444-4444-444444444444) (Shutdown)
 DEV
   python3 - "$at/blank.png" "$at/painted.png" <<'PY'
 import struct, sys, zlib
@@ -287,6 +466,12 @@ PY
   else
     no "simulator.sh dry-run failed" "$box/simdry_ok/log"
   fi
+  if CI_SIMULATOR_DRY_RUN=1 CI_SIMCTL_DEVICES_FILE="$at/devices_nonum.txt" run simdry_nonum ci/simulator.sh \
+    && grep -q 'PICKED=iOS 27.2|.*iPhone Air (55555555-5555-5555-5555-555555555555)' "$box/simdry_nonum/log"; then
+    ok "simulator.sh keeps newest non-numbered iPhone when watchOS follows"
+  else
+    no "simulator.sh non-numbered iPhone before watchOS failed" "$box/simdry_nonum/log"
+  fi
 }
 
 refuses 'no secrets: it names all three' none '' '' '' 'CERTIFICATE_P12, CERTIFICATE_PASSWORD, PROVISIONING_PROFILE' &
@@ -298,7 +483,7 @@ refuses 'a profile for another app' elsewhere ours.p12 right elsewhere.mobilepro
 refuses 'a profile that Xcode manages' managed ours.p12 right managed.mobileprovision 'Xcode manages this profile' &
 refuses 'a profile for another certificate' stranger ours.p12 right stranger.mobileprovision "don't belong together" &
 refuses 'something that is no profile' junk ours.p12 right ours.der "isn't a profile" &
-upload & works & xcodes & pbxpatch & bundleid_check & plist_check & sim_dryrun &
+upload & works & xcodes & pbxpatch & bundleid_check & pkgmanager_check & plist_check & sim_dryrun &
 wait
 if [ "$(security list-keychains -d user)" = "$before" ]; then ok "macOS's list of keychains is as it was"; else no "macOS's list of keychains is as it was. It was: $before"; fi
 if [ -e "$box/failed" ]; then exit 1; fi

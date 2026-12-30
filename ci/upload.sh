@@ -1,5 +1,5 @@
 #!/bin/bash
-# Uploads build/App.ipa to TestFlight using an App Store Connect API key.
+# Uploads ios-build/App.ipa to TestFlight using an App Store Connect API key.
 set -euo pipefail
 # shellcheck source=ci/common.sh
 . "$(dirname "$0")/common.sh"
@@ -9,8 +9,8 @@ umask 077
 if [ "${SIGN_METHOD:-app-store-connect}" != app-store-connect ]; then
   stop "This profile isn't for the App Store" "It's for $SIGN_METHOD. TestFlight only takes an app signed with a profile of type \"App Store Connect\"."
 fi
-if [ ! -f build/App.ipa ]; then
-  stop "build/App.ipa not found" "Run ci/archive.sh before ci/upload.sh."
+if [ ! -f "$OUT_DIR/App.ipa" ]; then
+  stop "$OUT_DIR/App.ipa not found" "Run ci/archive.sh before ci/upload.sh."
 fi
 
 key_id="$(printf '%s' "$APP_STORE_KEY_ID" | tr -d '[:space:]')"
@@ -25,6 +25,6 @@ esac
 folder="$(mktemp -d "$TEMP/key.XXXXXX")"
 trap 'rm -rf "${folder:?}"' EXIT
 printf '%s\n' "$key_pem" > "$folder/AuthKey_$key_id.p8"
-API_PRIVATE_KEYS_DIR="$folder" xcrun altool --upload-package build/App.ipa \
+API_PRIVATE_KEYS_DIR="$folder" xcrun altool --upload-package "$OUT_DIR/App.ipa" \
   --api-key "$key_id" \
   --api-issuer "$issuer_id"
