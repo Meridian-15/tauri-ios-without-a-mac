@@ -2,9 +2,9 @@
 
 Tauri disables every `tauri ios` command on Windows and Linux because iOS builds require full Xcode on macOS, so you write your frontend and Rust backend on Windows or Linux and run the iOS build on GitHub Actions' macOS runners (free on public repositories). Click **Use this template** to generate the Xcode project in CI, build for the iPhone simulator (`aarch64-apple-ios-sim`), save a screenshot artifact, and produce an unsigned device `.ipa` with no Apple account, then add your signing secrets when you're ready for TestFlight.
 
-<!-- After the first green iOS workflow run on GitHub Actions, download simulator.png from the simulator-screenshot artifact into docs/simulator.png and uncomment the line below:
-![The template Tauri 2 app running in GitHub Actions' iPhone simulator](docs/simulator.png)
--->
+<img src="docs/simulator.png" width="230" alt="This template's Tauri 2 app in the iPhone simulator, captured by GitHub Actions">
+
+That's this repository's app on December 30, 2026, from [its first green run](https://github.com/Meridian-15/tauri-ios-without-a-mac/actions/runs/52640609948): 16 minutes on GitHub's Mac, 10 of them for the simulator build with its picture and 4 for the iPhone file.
 
 We're [Roomier](https://roomier.dev/mac/tauri-ios-on-windows), and we rent out Macs. If you need Xcode itself to inspect WKWebView, fix signing, or test in the iPhone simulator interactively, copy your Tauri project over (`npx -y roomier bring` or `git clone`) and run `tauri ios init` and `tauri ios build --open` on a whole Mac mini M6 (16 GB, no ID check) in your browser or over SSH (`npx -y roomier up` builds Tauri macOS desktop apps only). It's US$139 a month, US$59 a week, or US$15 a day. A day or week ends on its own, and you can cancel a month any day: [you only pay for the days you had it](https://roomier.dev/mac/order?for=month).
 
@@ -139,7 +139,8 @@ When you need to open the generated Xcode project, inspect WKWebView layout or s
 Checked on December 29, 2026:
 
 - **Checked locally on macOS:** `bash -n ci/*.sh` on all 11 scripts, YAML parsing on both workflows, JSON/TOML/plist parsing on `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`, `src-tauri/Cargo.toml`, and `src-tauri/Info.ios.plist`, and `./ci/selftest.sh` (all 33 offline checks: 9 signing refusals, missing TestFlight secrets, base64 `.p8` rejection, CRLF `.p8` stripping and ID trimming, wrapped base64 decode, immediate temp-secret deletion on exit, isolated six-hour keychain signing with `GITHUB_JOB` isolation and `codesign --verify`, keychain list restoration, Xcode 27 selection skipping Release Candidates, `bundle_id` resolution across `tauri.ios.conf.json`, `tauri.conf.json`, `Tauri.toml`, and `project.pbxproj` with app extensions, package manager detection for `pnpm`/`yarn`/`bun`/`npm`/`cargo` and `npx` fallback, `prepare.sh` missing-`staticlib` guard, `Info.ios.plist` `TaoSceneDelegate` validation, `archive.sh` 4-part build number rejection, target-only `project.pbxproj` patcher, full mocked `--config` `bundleVersion` + spaced `.ipa` + `dSYMs.zip` + pbxproj restore flow, and `simulator.sh` dry-run device picker including non-numbered iPhones before watchOS and PNG frame check).
-- **Not yet verified on GitHub Actions:** the live `xcode-27` run (`npm install`, `tauri ios init`, Rust compilation for `aarch64-apple-ios-sim` and `aarch64-apple-ios`, iPhone simulator boot and screenshot, and unsigned `.ipa` packaging) is queued on GitHub. Real App Store signing and TestFlight upload (`sign` job) require an Apple Developer account and have not been run against App Store Connect from this template.
+- **Checked on GitHub on December 30, 2026:** [a full run on `xcode-27`](https://github.com/Meridian-15/tauri-ios-without-a-mac/actions/runs/52640609948): `tauri ios init`, both Rust targets, the simulator screenshot above and the unsigned `.ipa`.
+- **Not checked:** signing with a real Apple Developer account and the upload to TestFlight (the `sign` job).
 
 ```sh
 ci/selftest.sh    # checks the scripts offline with generated test certificates, no Xcode or Cargo build needed
